@@ -52,6 +52,17 @@ function card(states, config = { device_type: "WebPage" }) {
   return result;
 }
 
+test("UDP checks needing configuration are not rendered as healthy", () => {
+  const instance = card({}, { device_type: "Network" });
+  const sensor = state("sensor.connectivity_monitor_router_udp_123", "Configuration Required", {
+    protocol: "UDP", port: 123,
+  });
+  const html = instance._renderSensor(sensor);
+  assert.match(html, /dot-unknown/);
+  assert.match(html, /Configuration Required/);
+  assert.equal(context.CM_STATUS_META["Configuration Required"].label, "Configuration Required");
+});
+
 test("WebPage selection discovers only overall sensors, including renamed entity IDs", () => {
   const first = webpage("https://example.com/status", "renamed");
   const second = webpage("http://example.com/other", "other", "Connected");

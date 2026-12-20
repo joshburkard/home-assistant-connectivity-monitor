@@ -22,6 +22,8 @@ from custom_components.connectivity_monitor.const import (
     CONF_MATTER_NODE_ID,
     CONF_PROTOCOL,
     CONF_TARGETS,
+    CONF_UDP_PAYLOAD,
+    CONF_UDP_TIMEOUT,
     CONF_ZHA_IEEE,
     CONF_URL,
     CONF_EXPECTED_TEXT,
@@ -44,6 +46,7 @@ from homeassistant.config_entries import SOURCE_IMPORT, SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from custom_components.connectivity_monitor.config_flow import _validate_udp_settings
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -2136,7 +2139,9 @@ async def test_bluetooth_flow_updates_existing_typed_entry(
     assert new_target["manufacturer"] == "LockCo"
 
 
-async def test_network_flow_udp_includes_port_step(hass: HomeAssistant) -> None:
+async def test_network_flow_udp_includes_port_step(
+    hass: HomeAssistant, mock_network_validation_probe: AsyncMock
+) -> None:
     """Test creating a UDP target goes through the port step and produces a correct entry."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
@@ -2158,7 +2163,11 @@ async def test_network_flow_udp_includes_port_step(hass: HomeAssistant) -> None:
     assert result["step_id"] == "port"
 
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"port": 123}
+        result["flow_id"], {
+            "port": 123,
+            CONF_UDP_PAYLOAD: "1b 00",
+            CONF_UDP_TIMEOUT: 2,
+        }
     )
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "dns"
@@ -2166,6 +2175,13 @@ async def test_network_flow_udp_includes_port_step(hass: HomeAssistant) -> None:
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_DNS_SERVER: DEFAULT_DNS_SERVER}
     )
+    mock_network_validation_probe.assert_awaited_once_with({
+        CONF_HOST: "10.0.0.5",
+        CONF_PROTOCOL: PROTOCOL_UDP,
+        "port": 123,
+        CONF_UDP_PAYLOAD: "1b00",
+        CONF_UDP_TIMEOUT: 2,
+    })
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "interval"
 
@@ -2188,8 +2204,121 @@ async def test_network_flow_udp_includes_port_step(hass: HomeAssistant) -> None:
                 CONF_ALERT_ACTION: "",
                 CONF_ALERT_ACTION_DELAY: 30,
                 "port": 123,
+                CONF_UDP_PAYLOAD: "1b00",
+                CONF_UDP_TIMEOUT: 2,
             }
         ],
         CONF_INTERVAL: 60,
         CONF_DNS_SERVER: DEFAULT_DNS_SERVER,
     }
+
+
+@pytest.mark.parametrize(
+    ("protocol", "payload", "expected_error"),
+    [
+        (PROTOCOL_TCP, None, {"base": "cannot_connect"}),
+        (PROTOCOL_UDP, "70696e67", {"base": "cannot_connect"}),
+        (PROTOCOL_UDP, "invalid", {CONF_UDP_PAYLOAD: "invalid_udp_payload"}),
+    ],
+)
+async def test_network_flow_preserves_port_after_failure(
+    hass: HomeAssistant,
+    network_config_entry: MockConfigEntry,
+    mock_network_validation_probe: AsyncMock,
+    protocol: str,
+    payload: str | None,
+    expected_error: dict,
+) -> None:
+    """Keep the submitted port and UDP settings when the form is redisplayed."""
+    network_config_entry.add_to_hass(hass)
+    mock_network_validation_probe.return_value = {"connected": False}
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"device_type": "network"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: "192.0.2.2", CONF_PROTOCOL: protocol}
+    )
+    settings: dict[str, int | str] = {"port": 9999}
+    if payload is not None:
+        settings.update({CONF_UDP_PAYLOAD: payload, CONF_UDP_TIMEOUT: 2})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], settings)
+
+    assert result["step_id"] == "port"
+    assert result["errors"] == expected_error
+    fields = {key.schema: key for key in result["data_schema"].schema}
+    assert fields["port"].default() == 9999
+    if payload is not None:
+        assert fields[CONF_UDP_PAYLOAD].description["suggested_value"] == payload
+        assert fields[CONF_UDP_TIMEOUT].default() == 2
+    if payload != "invalid":
+        mock_network_validation_probe.assert_awaited_once()
+    else:
+        mock_network_validation_probe.assert_not_awaited()
+
+    mock_network_validation_probe.return_value = {"connected": True}
+    retry = {"port": fields["port"].default()}
+    if payload is not None:
+        retry.update({CONF_UDP_PAYLOAD: "70696e67", CONF_UDP_TIMEOUT: 2})
+    with patch.object(hass.config_entries, "async_reload", AsyncMock(return_value=True)):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], retry)
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "device_added"
+    assert network_config_entry.data[CONF_TARGETS][-1]["port"] == 9999
+    assert mock_network_validation_probe.await_args is not None
+    assert mock_network_validation_probe.await_args.args[0]["port"] == 9999
+
+
+@pytest.mark.parametrize(
+    ("payload", "timeout"),
+    [("", 1), ("xyz", 1), ("0", 1), ("ab", 0), ("ab", 31), ("ab", float("nan"))],
+)
+def test_udp_settings_reject_invalid_values(payload: str, timeout: float) -> None:
+    """UDP requests must contain valid bytes and a bounded finite timeout."""
+    assert _validate_udp_settings(
+        {CONF_UDP_PAYLOAD: payload, CONF_UDP_TIMEOUT: timeout}
+    )
+
+
+async def test_options_flow_configures_existing_udp_target(hass: HomeAssistant) -> None:
+    """Existing UDP checks can be configured without changing their identity."""
+    target = {
+        CONF_HOST: "192.0.2.1",
+        CONF_PROTOCOL: PROTOCOL_UDP,
+        "port": 123,
+        "device_name": "Time server",
+    }
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="connectivity_monitor_network",
+        version=2,
+        data={
+            CONF_TARGETS: [target],
+            CONF_INTERVAL: 60,
+            CONF_DNS_SERVER: DEFAULT_DNS_SERVER,
+        },
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"action": "udp"}
+    )
+    assert result["step_id"] == "udp_select"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"target": "0"}
+    )
+    assert result["step_id"] == "udp"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_UDP_PAYLOAD: "xyz", CONF_UDP_TIMEOUT: 3}
+    )
+    assert result["errors"] == {CONF_UDP_PAYLOAD: "invalid_udp_payload"}
+    assert entry.data[CONF_TARGETS] == [target]
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_UDP_PAYLOAD: "1b 00", CONF_UDP_TIMEOUT: 3}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.data[CONF_TARGETS] == [
+        {**target, CONF_UDP_PAYLOAD: "1b00", CONF_UDP_TIMEOUT: 3}
+    ]

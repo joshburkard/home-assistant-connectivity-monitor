@@ -2,6 +2,7 @@
 
 | Version | Date | Description |
 | --- | --- | --- |
+| 1.0.00015 | 20/12/2026 | replace UDP connect-only checks with configurable request/response probes; require existing UDP checks to be reconfigured; preserve the port after setup errors; update Marketplace installation and monitoring documentation |
 | 1.0.00014 | 01/12/2026 | fix possible github-actions-mutable-action-tag detected by SemGrep |
 | 1.0.00013 | 26/11/2026 | keep healthy WebPages connected when valid certificates are expiring soon; added an expiring-certificates summary counter; added affected-device lists to all summary sensors |
 | 1.0.00012 | 14/11/2026 | added WebPage device type (DNS, reachability, response time, HTTPS certificate validity/expiry and expected content checks with overall status); added WebPage support to LoveLace card; grouped all counter sensors in a shared Summary device and added WebPage counters |

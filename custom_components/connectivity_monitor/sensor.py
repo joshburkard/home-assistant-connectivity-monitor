@@ -1101,6 +1101,8 @@ class ConnectivitySensor(ConnectivityMonitorEntity, SensorEntity):
         """Return the state of the sensor."""
         if not self.target_data:
             return "Unknown"
+        if self.target_data.get("error") == "udp_configuration_required":
+            return "Configuration Required"
         return (
             "Connected" if self.target_data.get("connected", False) else "Disconnected"
         )
@@ -1122,6 +1124,8 @@ class ConnectivitySensor(ConnectivityMonitorEntity, SensorEntity):
             attrs["port"] = self.target[CONF_PORT]
 
         if self.target_data:
+            if self.target_data.get("error") == "udp_configuration_required":
+                attrs["error"] = self.target_data["error"]
             if self.target_data.get("latency") is not None:
                 attrs["latency_ms"] = self.target_data["latency"]
             if self.target_data.get("resolved_ip"):
@@ -1208,6 +1212,8 @@ class OverviewSensor(AlertingConnectivityEntity, SensorEntity):
 
         for target in self._device_targets:
             target_data = self._target_data_for(target)
+            if target_data.get("error") == "udp_configuration_required":
+                return "Configuration Required"
             if target_data.get("connected"):
                 any_connected = True
             else:
@@ -1232,10 +1238,14 @@ class OverviewSensor(AlertingConnectivityEntity, SensorEntity):
             target_data = self._target_data_for(target)
             service = {
                 "protocol": target[CONF_PROTOCOL],
-                "status": "Connected"
-                if target_data.get("connected")
-                else "Disconnected",
+                "status": (
+                    "Configuration Required"
+                    if target_data.get("error") == "udp_configuration_required"
+                    else "Connected" if target_data.get("connected") else "Disconnected"
+                ),
             }
+            if target_data.get("error") == "udp_configuration_required":
+                service["error"] = target_data["error"]
 
             if target[CONF_PROTOCOL] == PROTOCOL_AD_DC:
                 service["port"] = target[CONF_PORT]
@@ -1964,6 +1974,8 @@ class ConnectivityCountSensor(
                     matches.append(target)
                 continue
             if self._count_mode == _COUNT_MODE_NETWORK_PORT:
+                if data.get("error") == "udp_configuration_required":
+                    continue
                 status = "connected" if data.get("connected") else "disconnected"
             else:
                 active = data.get("device_found", True) and data.get("active", False)
@@ -1980,16 +1992,19 @@ class ConnectivityCountSensor(
             any_connected = False
             for t in host_target_list:
                 data = self.coordinator.get_target_data(t)
+                if data.get("error") == "udp_configuration_required":
+                    break
                 if data.get("connected"):
                     any_connected = True
                 else:
                     all_connected = False
-            if all_connected:
-                device_status = "connected"
-            elif any_connected:
-                device_status = "partially_connected"
             else:
-                device_status = "disconnected"
-            if device_status == self._status_to_count:
-                matches.append(host_target_list[0])
+                if all_connected:
+                    device_status = "connected"
+                elif any_connected:
+                    device_status = "partially_connected"
+                else:
+                    device_status = "disconnected"
+                if device_status == self._status_to_count:
+                    matches.append(host_target_list[0])
         return matches

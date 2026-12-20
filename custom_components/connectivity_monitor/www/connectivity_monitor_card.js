@@ -26,6 +26,7 @@ var CM_STATUS_META = {
   "Partially Connected": { label: "Partially Connected",  css: "warning", icon: "\u26a0" },
   Active:                { label: "Active",               css: "ok",      icon: "\u2713" },
   Inactive:              { label: "Inactive",             css: "error",   icon: "\u2717" },
+  "Configuration Required": { label: "Configuration Required", css: "unknown", icon: "?" },
   Unknown:               { label: "Unknown",              css: "unknown", icon: "?" }
 };
 
@@ -633,7 +634,7 @@ class ConnectivityMonitorCard extends HTMLElement {
     var st = sensor.state;
     var isErr = (st === "Disconnected" || st === "Not Connected");
     var isWarn = (st === "Partially Connected");
-    var dot = isErr ? "error" : isWarn ? "warning" : "ok";
+    var dot = st === "Configuration Required" ? "unknown" : isErr ? "error" : isWarn ? "warning" : "ok";
     var proto = sensor.attributes.protocol || "ICMP";
     var port = sensor.attributes.port;
     var service = sensor.attributes.service;

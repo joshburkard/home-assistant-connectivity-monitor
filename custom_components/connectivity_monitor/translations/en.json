@@ -73,6 +73,15 @@
                     "alert_action_delay": "Action Delay (minutes)"
                 }
             },
+            "port": {
+                "title": "Configure Port",
+                "description": "For UDP, enter a service-specific request as hexadecimal bytes. A response must arrive within the timeout.",
+                "data": {
+                    "port": "Port",
+                    "udp_payload": "UDP request (hexadecimal)",
+                    "udp_timeout": "UDP response timeout (seconds)"
+                }
+            },
             "webpage": {
                 "title": "Configure WebPage",
                 "description": "Monitor HTTP(S) availability, optional case-sensitive response text, and certificate expiry. Certificates within the warning threshold make the target unhealthy.",
@@ -152,6 +161,9 @@
             }
         },
         "error": {
+            "invalid_udp_payload": "Enter 1 to 65507 bytes as hexadecimal.",
+            "invalid_udp_timeout": "Enter a finite timeout between 0.1 and 30 seconds.",
+            "cannot_connect": "Could not resolve or reach the target. For UDP, check that the service replies to the request within the timeout and that the firewall allows the traffic.",
             "invalid_url": "Enter an absolute HTTP or HTTPS URL without credentials or a fragment.",
             "already_configured": "This webpage is already being monitored.",
             "unknown": "Unexpected error occurred. Please check Home Assistant logs.",
@@ -172,6 +184,20 @@
     },
     "options": {
         "step": {
+            "udp_select": {
+                "title": "Select UDP Check",
+                "data": {
+                    "target": "UDP check"
+                }
+            },
+            "udp": {
+                "title": "Configure UDP Check",
+                "description": "Enter a service-specific request as hexadecimal bytes. A response must arrive within the timeout.",
+                "data": {
+                    "udp_payload": "UDP request (hexadecimal)",
+                    "udp_timeout": "UDP response timeout (seconds)"
+                }
+            },
             "webpage_select": {
                 "title": "Select WebPage",
                 "data": {
@@ -419,6 +445,8 @@
         },
         "error": {
             "no_notify_groups": "No notification groups found. Please set up notification groups in Home Assistant first.",
+            "invalid_udp_payload": "Enter 1 to 65507 bytes as hexadecimal.",
+            "invalid_udp_timeout": "Enter a finite timeout between 0.1 and 30 seconds.",
             "invalid_url": "Enter an absolute HTTP or HTTPS URL without credentials or a fragment.",
             "already_configured": "This webpage is already being monitored.",
             "invalid_dns_server": "Invalid DNS server IP address",

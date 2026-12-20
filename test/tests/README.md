@@ -32,6 +32,7 @@ Tests cover host grouping versus port details, inactive/missing devices, and lis
 updates when the count stays unchanged.
 
 Most tests mock the real network or device lookups. That keeps the suite deterministic and proves the integration logic without depending on actual devices.
+UDP probe tests also use local loopback sockets to verify a response and a timeout.
 
 ## How To Run These Tests
 
@@ -114,7 +115,7 @@ This module verifies that the integration's setup wizard and options flow guide 
 | `test_user_step_shows_device_type_selector` | The first user-facing step opens correctly and lets the user choose what kind of device they want to monitor. |
 | `test_network_flow_create_first_entry` | A first network monitor can be created through the `user -> network -> dns -> interval` flow, and the saved entry includes alert defaults. |
 | `test_network_flow_tcp_includes_port_step` | TCP monitoring requires a separate port step before DNS and interval configuration, and the chosen port is stored. |
-| `test_network_flow_udp_includes_port_step` | UDP monitoring follows the same extra port step and stores the UDP port correctly. |
+| `test_network_flow_udp_includes_port_step` | UDP monitoring stores and validates the port, hexadecimal request, and response timeout. |
 | `test_network_flow_active_directory_expands_targets` | Choosing the Active Directory domain controller option expands one logical device into eight TCP targets, one for each required AD DC port. |
 | `test_network_flow_invalid_dns_server` | Invalid DNS server input keeps the flow on the DNS step and shows the `invalid_dns_server` error. |
 | `test_network_flow_updates_existing_typed_entry` | If the network typed entry already exists, adding another network device appends a new target to that entry and reloads it instead of creating a second network entry. |

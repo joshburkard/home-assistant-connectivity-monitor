@@ -37,6 +37,7 @@ from custom_components.connectivity_monitor.const import (
     PROTOCOL_ICMP,
     PROTOCOL_MATTER,
     PROTOCOL_TCP,
+    PROTOCOL_UDP,
     PROTOCOL_ZHA,
 )
 from homeassistant.config_entries import ConfigEntryState
@@ -45,6 +46,9 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from custom_components.connectivity_monitor.sensor import (
     AlertHandler,
     ConnectivityCountSensor,
+    ConnectivitySensor,
+    OverviewSensor,
+    _problem_states_for_target,
     _summary_sensor_configs,
 )
 
@@ -791,6 +795,40 @@ def test_summary_lists_matching_network_devices_and_ports(
     if "disconnected" in count_key or "partially_connected" in count_key:
         assert sensor.native_value == 0
         assert sensor.extra_state_attributes == {"affected_devices": []}
+
+
+def test_unconfigured_udp_requires_configuration_and_is_excluded_from_summary() -> None:
+    """Unconfigured UDP does not appear connected or generate outage counts."""
+    udp = {CONF_HOST: "192.0.2.1", CONF_PROTOCOL: PROTOCOL_UDP, CONF_PORT: 123}
+    tcp = {CONF_HOST: "192.0.2.1", CONF_PROTOCOL: PROTOCOL_TCP, CONF_PORT: 80}
+    targets = [udp, tcp]
+    coordinator = MagicMock()
+    coordinator.get_target_data.side_effect = lambda target: (
+        {"connected": None, "error": "udp_configuration_required"}
+        if target is udp
+        else {"connected": True}
+    )
+    sensor = ConnectivitySensor(coordinator, udp)
+    overview = OverviewSensor(coordinator, udp, targets)
+    assert sensor.native_value == "Configuration Required"
+    assert sensor.extra_state_attributes["error"] == "udp_configuration_required"
+    assert overview.native_value == "Configuration Required"
+    assert overview.native_value not in _problem_states_for_target(udp)
+    assert (
+        overview.extra_state_attributes["monitored_services"][0]["status"]
+        == "Configuration Required"
+    )
+
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_TARGETS: targets})
+    counts = {
+        config["count_key"]: ConnectivityCountSensor(coordinator, **config).native_value
+        for config in _summary_sensor_configs(entry)
+    }
+    assert counts["network_connected_ports"] == 1
+    assert counts["network_disconnected_ports"] == 0
+    assert counts["network_connected_devices"] == 0
+    assert counts["network_partially_connected_devices"] == 0
+    assert counts["network_disconnected_devices"] == 0
 
 
 @pytest.mark.parametrize(

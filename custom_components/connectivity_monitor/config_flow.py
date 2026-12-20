@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ipaddress import IPv4Address, ip_address
 import logging
+import math
 from typing import Any
 
 import voluptuous as vol
@@ -33,6 +34,8 @@ from .const import (
     CONF_MATTER_NODE_ID,
     CONF_PROTOCOL,
     CONF_TARGETS,
+    CONF_UDP_PAYLOAD,
+    CONF_UDP_TIMEOUT,
     CONF_URL,
     CONF_ZHA_IEEE,
     DEFAULT_ALERT_ACTION_DELAY,
@@ -44,6 +47,7 @@ from .const import (
     DEFAULT_INTERVAL,
     DEFAULT_PORT,
     DEFAULT_PROTOCOL,
+    DEFAULT_UDP_TIMEOUT,
     DOMAIN,
     SUMMARY_UNIQUE_ID,
     PROTOCOL_AD_DC,
@@ -70,6 +74,51 @@ NETWORK_PROTOCOLS = {
     PROTOCOL_ICMP,
     PROTOCOL_AD_DC,
 }
+
+
+def _validate_udp_payload(value: str) -> str:
+    """Validate a hexadecimal UDP request."""
+    try:
+        payload = bytes.fromhex(value)
+    except ValueError as err:
+        raise vol.Invalid("Enter hexadecimal bytes") from err
+    if not payload or len(payload) > 65507:
+        raise vol.Invalid("Enter between 1 and 65507 bytes")
+    return payload.hex()
+
+
+def _udp_schema(settings: dict) -> dict:
+    """Build the shared UDP request settings."""
+    return {
+        vol.Required(
+            CONF_UDP_PAYLOAD,
+            description={"suggested_value": settings.get(CONF_UDP_PAYLOAD, "")},
+        ): str,
+        vol.Required(
+            CONF_UDP_TIMEOUT, default=settings.get(CONF_UDP_TIMEOUT, DEFAULT_UDP_TIMEOUT)
+        ): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=30)),
+    }
+
+
+def _validate_udp_timeout(value: float) -> float:
+    """Validate a finite UDP response timeout."""
+    if not math.isfinite(value) or not 0.1 <= value <= 30:
+        raise vol.Invalid("Enter a timeout between 0.1 and 30 seconds")
+    return value
+
+
+def _validate_udp_settings(settings: dict) -> dict[str, str]:
+    """Return field errors and normalize valid UDP settings."""
+    errors = {}
+    try:
+        settings[CONF_UDP_PAYLOAD] = _validate_udp_payload(settings[CONF_UDP_PAYLOAD])
+    except vol.Invalid:
+        errors[CONF_UDP_PAYLOAD] = "invalid_udp_payload"
+    try:
+        settings[CONF_UDP_TIMEOUT] = _validate_udp_timeout(settings[CONF_UDP_TIMEOUT])
+    except vol.Invalid:
+        errors[CONF_UDP_TIMEOUT] = "invalid_udp_timeout"
+    return errors
 
 
 def _webpage_schema(
@@ -246,6 +295,9 @@ class ConnectivityMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
             if protocol in (PROTOCOL_TCP, PROTOCOL_UDP):
                 validation_target[CONF_PORT] = self._data[CONF_PORT]
+            if protocol == PROTOCOL_UDP:
+                validation_target[CONF_UDP_PAYLOAD] = self._data[CONF_UDP_PAYLOAD]
+                validation_target[CONF_UDP_TIMEOUT] = self._data[CONF_UDP_TIMEOUT]
             validation_targets = [validation_target]
 
         try:
@@ -1049,23 +1101,29 @@ class ConnectivityMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors = {}
 
         if user_input is not None:
-            self._data.update(user_input)
-            if not self._async_current_entries():
-                return await self.async_step_dns()
-            if not await self._async_validate_network_target():
-                errors["base"] = "cannot_connect"
-            else:
-                return await self.async_step_finish()
+            if self._data.get(CONF_PROTOCOL) == PROTOCOL_UDP:
+                errors = _validate_udp_settings(user_input)
+            if not errors:
+                self._data.update(user_input)
+                if not self._async_current_entries():
+                    return await self.async_step_dns()
+                if not await self._async_validate_network_target():
+                    errors["base"] = "cannot_connect"
+                else:
+                    return await self.async_step_finish()
 
+        schema = {
+            vol.Required(
+                CONF_PORT, default=(user_input or self._data).get(CONF_PORT, DEFAULT_PORT)
+            ): vol.All(
+                vol.Coerce(int), vol.Range(min=1, max=65535)
+            ),
+        }
+        if self._data.get(CONF_PROTOCOL) == PROTOCOL_UDP:
+            schema.update(_udp_schema(user_input or self._data))
         return self.async_show_form(
             step_id="port",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(CONF_PORT, default=DEFAULT_PORT): vol.All(
-                        vol.Coerce(int), vol.Range(min=1, max=65535)
-                    ),
-                }
-            ),
+            data_schema=vol.Schema(schema),
             errors=errors,
         )
 
@@ -1120,6 +1178,9 @@ class ConnectivityMonitorConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             else:
                 if self._data[CONF_PROTOCOL] in [PROTOCOL_TCP, PROTOCOL_UDP]:
                     base_target[CONF_PORT] = self._data[CONF_PORT]
+                if self._data[CONF_PROTOCOL] == PROTOCOL_UDP:
+                    base_target[CONF_UDP_PAYLOAD] = self._data[CONF_UDP_PAYLOAD]
+                    base_target[CONF_UDP_TIMEOUT] = self._data[CONF_UDP_TIMEOUT]
                 targets.append(base_target)
         else:
             # ZHA / Matter: new target was already appended in the configure step.
@@ -1205,6 +1266,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         self.config_data: dict = {}
         self._targets: list = []
         self._selected_device = None
+        self._selected_udp_index: int | None = None
         # ZHA device selection state
         self._zha_selected_ieee: str | None = None
         self._zha_selected_name: str | None = None
@@ -1269,13 +1331,16 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
             }
 
         if entry_type == "network":
-            return {
+            actions = {
                 "rename": "Change Host / Device Name",
                 "alerts": "Modify Alert Settings",
                 "remove_device": "Remove Device",
                 "remove_sensor": "Remove Single Sensor",
                 **common_actions,
             }
+            if any(t.get(CONF_PROTOCOL) == PROTOCOL_UDP for t in self._targets):
+                actions["udp"] = "Configure UDP Checks"
+            return actions
 
         return {
             "alerts": "Modify Alert Settings",
@@ -1299,6 +1364,8 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
             if action == "webpage" and entry_type == "webpage":
                 return await self.async_step_webpage_select()
+            if action == "udp" and entry_type == "network":
+                return await self.async_step_udp_select()
             if action == "rename":
                 return await self.async_step_rename_device_select()
             if action == "alerts":
@@ -1337,6 +1404,50 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     vol.Required("action"): vol.In(actions),
                 }
             ),
+        )
+
+    async def async_step_udp_select(self, user_input=None) -> ConfigFlowResult:
+        """Select a UDP check to edit."""
+        if user_input is not None:
+            self._selected_udp_index = int(user_input["target"])
+            return await self.async_step_udp()
+        return self.async_show_form(
+            step_id="udp_select",
+            data_schema=vol.Schema(
+                {
+                    vol.Required("target"): vol.In(
+                        {
+                            str(index): f"{target.get('device_name') or target[CONF_HOST]} "
+                            f"({target[CONF_HOST]}:{target[CONF_PORT]})"
+                            for index, target in enumerate(self._targets)
+                            if target.get(CONF_PROTOCOL) == PROTOCOL_UDP
+                        }
+                    )
+                }
+            ),
+        )
+
+    async def async_step_udp(self, user_input=None) -> ConfigFlowResult:
+        """Edit UDP request settings without changing target identity."""
+        if self._selected_udp_index is None:
+            raise RuntimeError("No UDP check selected")
+        index = self._selected_udp_index
+        current = self._targets[index]
+        errors = {}
+        if user_input is not None:
+            errors = _validate_udp_settings(user_input)
+            if not errors:
+                self._targets[index] = {**current, **user_input}
+                self.config_data[CONF_TARGETS] = self._targets
+                self.hass.config_entries.async_update_entry(
+                    self.config_entry, data=self.config_data
+                )
+                await self.hass.config_entries.async_reload(self.config_entry.entry_id)
+                return self.async_create_entry(title="", data={})
+        return self.async_show_form(
+            step_id="udp",
+            data_schema=vol.Schema(_udp_schema(user_input or current)),
+            errors=errors,
         )
 
     async def async_step_webpage_select(self, user_input=None) -> ConfigFlowResult:

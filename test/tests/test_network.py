@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
 from unittest.mock import AsyncMock, MagicMock, mock_open, patch
 
 from custom_components.connectivity_monitor.const import (
     CONF_HOST,
     CONF_PORT,
     CONF_PROTOCOL,
+    CONF_UDP_PAYLOAD,
+    CONF_UDP_TIMEOUT,
     DEFAULT_DNS_SERVER,
     PROTOCOL_AD_DC,
     PROTOCOL_ICMP,
@@ -128,14 +132,33 @@ async def test_update_target_udp_success(hass: HomeAssistant) -> None:
     with (
         patch.object(probe, "_resolve_host", new=AsyncMock(return_value="10.0.0.3")),
         patch.object(probe, "_get_mac_address", new=AsyncMock(return_value=None)),
-        patch.object(probe, "_async_test_udp", new=AsyncMock(return_value=3.7)),
+        patch.object(probe, "_async_test_udp", new=AsyncMock(return_value=3.7)) as udp,
     ):
         result = await probe.async_update_target(
-            {CONF_HOST: "10.0.0.3", CONF_PROTOCOL: PROTOCOL_UDP, CONF_PORT: 53}
+            {
+                CONF_HOST: "10.0.0.3",
+                CONF_PROTOCOL: PROTOCOL_UDP,
+                CONF_PORT: 53,
+                CONF_UDP_PAYLOAD: "70696e67",
+                CONF_UDP_TIMEOUT: 2,
+            }
         )
 
     assert result["connected"] is True
     assert result["latency"] == 3.7
+    udp.assert_awaited_once_with("10.0.0.3", 53, "70696e67", 2)
+
+
+async def test_update_target_udp_requires_configuration(hass: HomeAssistant) -> None:
+    """Old UDP targets are unknown rather than spuriously connected."""
+    probe = _make_probe(hass)
+    with patch.object(probe, "_async_test_udp", new=AsyncMock()) as udp:
+        result = await probe.async_update_target(
+            {CONF_HOST: "10.0.0.3", CONF_PROTOCOL: PROTOCOL_UDP, CONF_PORT: 53}
+        )
+    assert result["connected"] is None
+    assert result["error"] == "udp_configuration_required"
+    udp.assert_not_awaited()
 
 
 async def test_update_target_icmp(hass: HomeAssistant) -> None:
@@ -228,39 +251,57 @@ async def test_async_test_tcp_timeout(hass: HomeAssistant) -> None:
 # ──────────────────────────────────────────────────────────────────────────────
 
 
-async def test_async_test_udp_success(hass: HomeAssistant) -> None:
-    """Returns latency when UDP socket connect succeeds."""
+async def test_async_test_udp_success(
+    hass: HomeAssistant, socket_enabled: None
+) -> None:
+    """A real UDP reply is required and the configured bytes are sent."""
     probe = _make_probe(hass)
+    loop = asyncio.get_running_loop()
+    received = loop.create_future()
 
-    with patch(
-        "custom_components.connectivity_monitor.network.socket.socket"
-    ) as mock_socket_cls:
-        mock_sock = MagicMock()
-        mock_socket_cls.return_value = mock_sock
-        mock_executor = AsyncMock(return_value=None)
-        hass.async_add_executor_job = mock_executor
+    class Responder(asyncio.DatagramProtocol):
+        def connection_made(self, transport):
+            self.transport = transport
 
-        latency = await probe._async_test_udp("10.0.0.1", 53)
+        def datagram_received(self, data, addr):
+            received.set_result(data)
+            self.transport.sendto(b"pong", addr)
+
+    transport, _ = await loop.create_datagram_endpoint(
+        Responder, local_addr=("127.0.0.1", 0)
+    )
+    try:
+        port = transport.get_extra_info("sockname")[1]
+        latency = await probe._async_test_udp("127.0.0.1", port, "70696e67", 1)
+    finally:
+        transport.close()
 
     assert latency is not None
     assert latency >= 0
-    mock_executor.assert_awaited_once_with(mock_sock.connect, ("10.0.0.1", 53))
+    assert received.result() == b"ping"
 
 
-async def test_async_test_udp_oserror(hass: HomeAssistant) -> None:
-    """Returns None when UDP connect raises OSError."""
+async def test_async_test_udp_no_reply(
+    hass: HomeAssistant, socket_enabled: None
+) -> None:
+    """A listening socket that never responds does not count as connected."""
     probe = _make_probe(hass)
-
-    with patch(
-        "custom_components.connectivity_monitor.network.socket.socket"
-    ) as mock_socket_cls:
-        mock_sock = MagicMock()
-        mock_socket_cls.return_value = mock_sock
-        hass.async_add_executor_job = AsyncMock(side_effect=OSError("unreachable"))
-
-        latency = await probe._async_test_udp("10.0.0.1", 53)
-
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:
+        silent.bind(("127.0.0.1", 0))
+        latency = await probe._async_test_udp(
+            "127.0.0.1", silent.getsockname()[1], "70696e67", 0.05
+        )
     assert latency is None
+
+
+async def test_async_test_udp_socket_error(hass: HomeAssistant) -> None:
+    """Socket failures do not count as successful probes."""
+    probe = _make_probe(hass)
+    with patch(
+        "custom_components.connectivity_monitor.network.socket.socket",
+        side_effect=OSError("unreachable"),
+    ):
+        assert await probe._async_test_udp("127.0.0.1", 53, "00", 1) is None
 
 
 # ──────────────────────────────────────────────────────────────────────────────

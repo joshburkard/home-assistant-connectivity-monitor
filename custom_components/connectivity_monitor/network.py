@@ -14,6 +14,8 @@ from .const import (
     CONF_HOST,
     CONF_PORT,
     CONF_PROTOCOL,
+    CONF_UDP_PAYLOAD,
+    CONF_UDP_TIMEOUT,
     DEFAULT_PING_TIMEOUT,
     PROTOCOL_AD_DC,
     PROTOCOL_TCP,
@@ -46,6 +48,7 @@ class NetworkProbe:
         self._mac_address_at: dict[str, float] = {}
         self._icmp_privileged: dict[str, bool | None] = {}
         self._icmp_import_failed = False
+        self._udp_configuration_warnings: set[tuple[str, int]] = set()
 
     async def async_prepare_host(self, host: str) -> None:
         """Populate cached resolution and MAC data for a network host."""
@@ -73,6 +76,20 @@ class NetworkProbe:
             "mac_address": None,
         }
 
+        if protocol == PROTOCOL_UDP and (
+            CONF_UDP_PAYLOAD not in target or CONF_UDP_TIMEOUT not in target
+        ):
+            key = (host, target[CONF_PORT])
+            if key not in self._udp_configuration_warnings:
+                _LOGGER.warning(
+                    "UDP target %s:%s requires configuration of a request and timeout",
+                    *key,
+                )
+                self._udp_configuration_warnings.add(key)
+            result["connected"] = None
+            result["error"] = "udp_configuration_required"
+            return result
+
         try:
             await self.async_prepare_host(host)
             resolved_ip = self._resolved_ips.get(host)
@@ -86,7 +103,12 @@ class NetworkProbe:
             if protocol in (PROTOCOL_TCP, PROTOCOL_AD_DC):
                 latency = await self._async_test_tcp(resolved_ip, target[CONF_PORT])
             elif protocol == PROTOCOL_UDP:
-                latency = await self._async_test_udp(resolved_ip, target[CONF_PORT])
+                latency = await self._async_test_udp(
+                    resolved_ip,
+                    target[CONF_PORT],
+                    target[CONF_UDP_PAYLOAD],
+                    target[CONF_UDP_TIMEOUT],
+                )
             else:
                 latency = await self._async_icmp_ping(host, resolved_ip)
 
@@ -123,19 +145,31 @@ class NetworkProbe:
         else:
             return latency
 
-    async def _async_test_udp(self, resolved_ip: str, port: int) -> float | None:
-        """Open a UDP socket and return latency in milliseconds."""
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    async def _async_test_udp(
+        self, resolved_ip: str, port: int, payload: str, timeout: float
+    ) -> float | None:
+        """Send a UDP request and measure the time until a response arrives."""
         try:
-            start_time = self.hass.loop.time()
-            sock.settimeout(5)
-            await self.hass.async_add_executor_job(sock.connect, (resolved_ip, port))
-            return (self.hass.loop.time() - start_time) * 1000
-        except (OSError, TimeoutError) as err:
-            _LOGGER.debug("UDP connection failed for %s:%s: %s", resolved_ip, port, err)
+            request = bytes.fromhex(payload)
+            family = socket.AF_INET6 if ":" in resolved_ip else socket.AF_INET
+            loop = asyncio.get_running_loop()
+            with socket.socket(family, socket.SOCK_DGRAM) as sock:
+                sock.setblocking(False)
+
+                async def exchange() -> float:
+                    await loop.sock_connect(sock, (resolved_ip, port))
+                    start_time = loop.time()
+                    await loop.sock_sendall(sock, request)
+                    await loop.sock_recv(sock, 65535)
+                    return (loop.time() - start_time) * 1000
+
+                return await asyncio.wait_for(exchange(), timeout=timeout)
+        except ValueError as err:
+            _LOGGER.error("Invalid UDP request for %s:%s: %s", resolved_ip, port, err)
             return None
-        finally:
-            sock.close()
+        except (OSError, TimeoutError) as err:
+            _LOGGER.debug("UDP probe failed for %s:%s: %s", resolved_ip, port, err)
+            return None
 
     async def _async_icmp_ping(self, host: str, ip_address: str) -> float | None:
         """Ping a host using Home Assistant's built-in ICMP approach."""
